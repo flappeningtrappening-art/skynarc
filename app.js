@@ -571,8 +571,43 @@
 
   /* ---------- maps ---------- */
 
+  /* Show a short, useful message instead of a long technical error. */
+  function showProblem(title, lines) {
+    loading.hidden = false;
+    loading.classList.add("problem");
+    loading.innerHTML =
+      '<div class="card"><h2>' + title + '</h2>' +
+      lines.map(function (l) { return "<p>" + l + "</p>"; }).join("") +
+      '<div class="fix"><b>To fix it:</b><ol>' +
+      "<li>Turn on hardware acceleration in your browser settings, then restart the browser.</li>" +
+      "<li>Or open this page in another browser, such as Chrome, Edge or Firefox.</li>" +
+      "<li>Then reload this page.</li>" +
+      '</ol><button type="button" id="retry">Reload the page</button></div></div>';
+    var btn = document.getElementById("retry");
+    if (btn) btn.addEventListener("click", function () { location.reload(); });
+  }
+
+  function webglOk() {
+    try {
+      var c = document.createElement("canvas");
+      return !!(c.getContext("webgl2") || c.getContext("webgl") || c.getContext("experimental-webgl"));
+    } catch (err) {
+      return false;
+    }
+  }
+
   if (typeof maplibregl === "undefined") {
-    loading.textContent = "The map library did not load. Check your network and reload.";
+    showProblem("The map library did not load.", [
+      "The file from unpkg.com did not arrive. Check your network connection, then reload."
+    ]);
+    return;
+  }
+
+  if (!webglOk()) {
+    showProblem("This browser cannot draw the map.", [
+      "The map needs WebGL. WebGL is the browser feature that draws the map, and it is switched off here.",
+      "This is a setting in your browser or computer, not a fault in the page."
+    ]);
     return;
   }
 
@@ -618,7 +653,10 @@
       maxZoom: 14
     });
   } catch (err) {
-    loading.textContent = "The map could not start: " + err.message;
+    showProblem("The map could not start in this browser.", [
+      "The map needs WebGL to draw, and this browser refused to start it.",
+      "The page itself loaded fine."
+    ]);
     return;
   }
 

@@ -146,6 +146,26 @@ button:hover { border-color: var(--accent); }
 }
 .loading[hidden] { display: none; }
 
+.loading.problem { padding: 20px; }
+
+.loading .card {
+  max-width: 540px;
+  padding: 20px 22px;
+  text-align: left;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.loading .card h2 { margin: 0 0 6px; font-size: 17px; }
+.loading .card p { margin: 6px 0; color: var(--muted); }
+.loading .card .fix { margin-top: 12px; color: var(--text); }
+.loading .card ol { margin: 6px 0 12px; padding-left: 20px; }
+.loading .card li { margin: 4px 0; }
+
 /* Bottom panel */
 
 .panel {
