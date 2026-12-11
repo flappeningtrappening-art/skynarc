@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Change Map — daily satellite imagery</title>
+<meta name="description" content="Look at daily satellite imagery and compare today with four weeks ago. Free NASA GIBS data.">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.0/dist/maplibre-gl.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <strong>Change Map</strong>
+    <span>Daily satellite imagery from NASA GIBS</span>
+  </div>
+  <div class="tools">
+    <label class="switch">
+      <input id="compare" type="checkbox">
+      <span>Compare with 4 weeks ago</span>
+    </label>
+    <button id="reset" type="button">Reset view</button>
+  </div>
+</header>
+
+<main id="stage">
+  <div id="mapA" class="map"></div>
+  <div id="mapB" class="map clipped"></div>
+
+  <div id="handle" class="handle" hidden>
+    <div class="grip" aria-hidden="true"></div>
+  </div>
+
+  <div id="chipA" class="chip left" hidden></div>
+  <div id="chipB" class="chip right"></div>
+
+  <div id="loading" class="loading">Loading map…</div>
+</main>
+
+<footer class="panel">
+  <div class="panel-row">
+    <label class="field">
+      <span class="field-label">Date</span>
+      <input id="date" type="range" min="2" max="58" step="1" value="2">
+    </label>
+    <div class="field">
+      <label class="field-label" for="layer">Imagery</label>
+      <select id="layer">
+        <option value="s30">Sentinel-2 (HLS) · 30 m</option>
+        <option value="l30">Landsat (HLS) · 30 m</option>
+        <option value="modis">MODIS Terra · 250 m · whole world daily</option>
+      </select>
+    </div>
+  </div>
+  <div class="panel-row notes">
+    <span id="rangeStart" class="tick">8 weeks ago</span>
+    <span id="dateOut" class="date-out"></span>
+    <span class="tick">yesterday</span>
+  </div>
+  <p id="status" class="status" role="status"></p>
+</footer>
+
+<script src="https://unpkg.com/maplibre-gl@5.6.0/dist/maplibre-gl.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
