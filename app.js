@@ -34,8 +34,20 @@
       level: 9,
       maxzoom: 9,
       name: "MODIS Terra · 250 m"
+    },
+    x7: {
+      composite: true,
+      ext: "png",
+      level: 12,
+      maxzoom: 12,
+      name: "7-day composite · 30 m"
     }
   };
+
+  /* The 7-day composite mixes both 30 m sensors over the last 7 days. */
+  var COMPOSITE_DAYS = 7;
+  var COMPOSITE_SENSORS = ["s30", "l30"];
+  var COMPOSITE_PARALLEL = 8;
 
   var state = {
     offset: MIN_BACK,
@@ -89,16 +101,190 @@
 
   function cfg() { return LAYERS[state.layer]; }
 
-  function template(date) {
-    var c = cfg();
+  function rasterUrl(key, date, z, x, y) {
+    var c = LAYERS[key];
     return GIBS + "/" + c.id + "/default/" + date +
-      "/GoogleMapsCompatible_Level" + c.level + "/{z}/{y}/{x}." + c.ext;
+      "/GoogleMapsCompatible_Level" + c.level + "/" + z + "/" + y + "/" + x + "." + c.ext;
+  }
+
+  function template(date) {
+    if (cfg().composite) return "cloud7://tiles/" + date + "/{z}/{x}/{y}";
+    return rasterUrl(state.layer, date, "{z}", "{y}", "{x}");
   }
 
   function tileUrl(date, z, x, y) {
-    var c = cfg();
-    return GIBS + "/" + c.id + "/default/" + date +
-      "/GoogleMapsCompatible_Level" + c.level + "/" + z + "/" + y + "/" + x + "." + c.ext;
+    if (cfg().composite) return "cloud7://tiles/" + date + "/" + z + "/" + x + "/" + y;
+    return rasterUrl(state.layer, date, z, x, y);
+  }
+
+  /* ---------- the 7-day composite ---------- */
+
+  function shiftDate(date, days) {
+    var p = date.split("-");
+    var d = new Date(Date.UTC(+p[0], +p[1] - 1, +p[2]));
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  }
+
+  /* A shared limit on downloads, so one view cannot flood NASA with requests. */
+  var running = 0;
+  var waiting = [];
+
+  function pump() {
+    while (running < COMPOSITE_PARALLEL && waiting.length) waiting.shift()();
+  }
+
+  function withSlot(work) {
+    return new Promise(function (resolve) {
+      waiting.push(function () {
+        running++;
+        var settled = false;
+        function done(value) {
+          if (settled) return;
+          settled = true;
+          running--;
+          pump();
+          resolve(value);
+        }
+        Promise.resolve().then(work).then(done, function () { done(null); });
+      });
+      pump();
+    });
+  }
+
+  function loadImage(url) {
+    return withSlot(function () {
+      return new Promise(function (resolve) {
+        var img = new Image();
+        var timer = setTimeout(function () { resolve(null); }, 20000);
+        img.crossOrigin = "anonymous";
+        img.onload = function () { clearTimeout(timer); resolve(img); };
+        img.onerror = function () { clearTimeout(timer); resolve(null); };
+        img.src = url;
+      });
+    });
+  }
+
+  function sortSmall(a, n) {
+    for (var i = 1; i < n; i++) {
+      var v = a[i];
+      var j = i - 1;
+      while (j >= 0 && a[j] > v) { a[j + 1] = a[j]; j--; }
+      a[j + 1] = v;
+    }
+  }
+
+  /* For each pixel, take the middle value of the days that have a pixel there.
+     Cloud comes and goes, so the middle value usually shows the ground. */
+  function medianTile(imgs) {
+    var W = 256;
+    var H = 256;
+    var canvas = document.createElement("canvas");
+    canvas.width = W;
+    canvas.height = H;
+    var ctx = canvas.getContext("2d");
+    var datas = [];
+
+    for (var n = 0; n < imgs.length; n++) {
+      if (!imgs[n]) continue;
+      var c = document.createElement("canvas");
+      c.width = W;
+      c.height = H;
+      var cx = c.getContext("2d");
+      cx.drawImage(imgs[n], 0, 0, W, H);
+      try {
+        datas.push(cx.getImageData(0, 0, W, H).data);
+      } catch (err) {
+        /* a tile we may not read; skip it */
+      }
+    }
+
+    var out = ctx.createImageData(W, H);
+    var o = out.data;
+    var rs = new Uint8Array(32);
+    var gs = new Uint8Array(32);
+    var bs = new Uint8Array(32);
+    var count = datas.length;
+
+    for (var p = 0; p < W * H; p++) {
+      var i = p * 4;
+      var k = 0;
+      for (var j = 0; j < count; j++) {
+        var d = datas[j];
+        if (d[i + 3] > 8) {
+          rs[k] = d[i];
+          gs[k] = d[i + 1];
+          bs[k] = d[i + 2];
+          k++;
+        }
+      }
+      if (!k) continue;  /* no data on any day: leave it clear */
+      sortSmall(rs, k);
+      sortSmall(gs, k);
+      sortSmall(bs, k);
+      var m = k >> 1;
+      o[i] = rs[m];
+      o[i + 1] = gs[m];
+      o[i + 2] = bs[m];
+      o[i + 3] = 255;
+    }
+
+    ctx.putImageData(out, 0, 0);
+    return canvas;
+  }
+
+  function canvasToBuffer(canvas) {
+    return new Promise(function (resolve) {
+      if (!canvas.toBlob) return resolve(null);
+      canvas.toBlob(function (blob) {
+        if (!blob) return resolve(null);
+        blob.arrayBuffer().then(resolve, function () { resolve(null); });
+      }, "image/png");
+    });
+  }
+
+  var blankBuffer = null;
+
+  function blankTile() {
+    if (blankBuffer) return Promise.resolve(blankBuffer);
+    var c = document.createElement("canvas");
+    c.width = 256;
+    c.height = 256;
+    return canvasToBuffer(c).then(function (buf) {
+      blankBuffer = buf;
+      return buf;
+    });
+  }
+
+  var tileCache = new Map();
+  var CACHE_MAX = 160;
+
+  function buildComposite(date, z, x, y) {
+    var key = date + "/" + z + "/" + x + "/" + y;
+    if (tileCache.has(key)) return tileCache.get(key);
+
+    var jobs = [];
+    for (var i = 0; i < COMPOSITE_DAYS; i++) {
+      var day = shiftDate(date, -i);
+      for (var s = 0; s < COMPOSITE_SENSORS.length; s++) {
+        jobs.push(loadImage(rasterUrl(COMPOSITE_SENSORS[s], day, z, x, y)));
+      }
+    }
+
+    var work = Promise.all(jobs)
+      .then(function (imgs) {
+        var any = false;
+        for (var i = 0; i < imgs.length; i++) if (imgs[i]) { any = true; break; }
+        if (!any) return blankTile();
+        return canvasToBuffer(medianTile(imgs));
+      })
+      .catch(function () { return blankTile(); });
+
+    tileCache.set(key, work);
+    if (tileCache.size > CACHE_MAX) {
+      tileCache.delete(tileCache.keys().next().value);
+    }
+    return work;
   }
 
   /* ---------- style with imagery, coastlines and names ---------- */
@@ -390,6 +576,27 @@
     return;
   }
 
+  /* The map asks for a tile with cloud7://tiles/<date>/<z>/<x>/<y>.
+     We build that tile from the daily tiles of the last 7 days. */
+  if (maplibregl.addProtocol) {
+    maplibregl.addProtocol("cloud7", function (params) {
+      var rest = String(params.url).replace(/^cloud7:\/\//, "");
+      var parts = rest.split("/");
+      var date = parts[1];
+      var z = parseInt(parts[2], 10);
+      var x = parseInt(parts[3], 10);
+      var y = parseInt(parts[4], 10);
+
+      if (!date || !isFinite(z) || !isFinite(x) || !isFinite(y)) {
+        return blankTile().then(function (buf) { return { data: buf }; });
+      }
+
+      return buildComposite(date, z, x, y).then(function (buf) {
+        return { data: buf || new ArrayBuffer(0) };
+      });
+    });
+  }
+
   var mapA, mapB;
 
   try {
@@ -434,9 +641,14 @@
   sync(mapA, mapB);
   sync(mapB, mapA);
 
-  mapA.on("load", function () {
-    loading.hidden = true;
-  });
+  /* Show the map as soon as the style is ready. The 7-day composite keeps
+     filling in after that, so the page is never stuck on a black screen. */
+  function hideLoading() {
+    if (!loading.hidden) loading.hidden = true;
+  }
+
+  mapA.on("styledata", hideLoading);
+  mapA.on("load", hideLoading);
 
   mapA.on("error", function (e) {
     if (e && e.error && /load/i.test(e.error.message || "")) {
@@ -475,7 +687,7 @@
 
   /* ---------- data check ---------- */
 
-  function tileFor(map, z, date) {
+  function tileFor(map, z) {
     var c = map.getCenter();
     var zoom = Math.max(3, Math.min(Math.round(z), cfg().maxzoom));
     var n = Math.pow(2, zoom);
@@ -487,7 +699,22 @@
     );
     x = Math.max(0, Math.min(n - 1, x));
     y = Math.max(0, Math.min(n - 1, y));
-    return tileUrl(date, zoom, x, y);
+    return { z: zoom, x: x, y: y };
+  }
+
+  /* Read the pixels of the tile in the middle of the view, for the date given. */
+  function readTileAt(date, t) {
+    if (cfg().composite) {
+      return buildComposite(date, t.z, t.x, t.y).then(function (buf) {
+        if (!buf) return { file: false, coverage: 0, bright: 0, mean: 0 };
+        var url = URL.createObjectURL(new Blob([buf], { type: "image/png" }));
+        return readTile(url).then(function (r) {
+          URL.revokeObjectURL(url);
+          return r;
+        });
+      });
+    }
+    return readTile(tileUrl(date, t.z, t.x, t.y));
   }
 
   /* Load one tile and look at its pixels, so an empty day is not reported as full.
@@ -546,12 +773,14 @@
     var zoomB = mapB.getZoom();
     var sel = currentDate();
     var prev = compareDate();
-    var jobs = [readTile(tileFor(mapA, zoomA, sel))];
+    var jobs = [readTileAt(sel, tileFor(mapA, zoomA))];
 
-    if (state.compare) jobs.push(readTile(tileFor(mapB, zoomB, prev)));
+    if (state.compare) jobs.push(readTileAt(prev, tileFor(mapB, zoomB)));
 
     statusEl.classList.remove("warn");
-    statusEl.textContent = "Checking imagery for this area…";
+    statusEl.textContent = cfg().composite
+      ? "Building the 7-day composite for this area…"
+      : "Checking imagery for this area…";
 
     Promise.all(jobs).then(function (r) {
       if (seq !== state.probeSeq) return;
@@ -572,11 +801,17 @@
       }
 
       if (!parts.length) {
-        parts.push(
-          state.compare
-            ? "Imagery found for both dates. Clouds are not removed, so white or grey is usually cloud."
-            : "Imagery found for this date. Clouds are not removed, so white or grey is usually cloud."
-        );
+        if (cfg().composite) {
+          parts.push(
+            "7-day composite: each pixel takes the middle value of the last 7 days, so cloud and gaps are reduced. It is built in your browser, so it takes a few seconds."
+          );
+        } else {
+          parts.push(
+            state.compare
+              ? "Imagery found for both dates. Clouds are not removed, so white or grey is usually cloud."
+              : "Imagery found for this date. Clouds are not removed, so white or grey is usually cloud."
+          );
+        }
       }
 
       if (state.note) {
@@ -602,7 +837,7 @@
 
       var date = isoDaysAgo(off);
 
-      readTile(tileFor(mapA, mapA.getZoom(), date)).then(function (res) {
+      readTileAt(date, tileFor(mapA, mapA.getZoom())).then(function (res) {
         var hasPixels = res.file && res.coverage > 0.02 && res.mean >= 6;
 
         if (hasPixels && res.bright < 0.55) {
@@ -722,5 +957,6 @@
   setCompare(state.compare);
   applyDates();
 
-  if (!linkedDate) findNewest();
+  /* The composite needs many tiles, so it skips the search for a clear day. */
+  if (!linkedDate && !cfg().composite) findNewest();
 })();
